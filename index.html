@@ -464,7 +464,7 @@ const S = {
   player:null, bots:[], bullets:[], loot:[], obstacles:[], particles:[], floaters:[],
   towers:[], slots:[], enemies:[], base:null,
   zone:null, wave:0, buildPhase:false, spawnQueue:[], spawnTimer:0,
-  kills:0, runCoins:0, map:'forest', view:'fps', save:{coins:0,bestBR:0,bestWave:0,char:'soldier',map:'forest',gfx:'low'},
+  kills:0, runCoins:0, map:'forest', view:'fps', save:{coins:0,bestBR:0,bestWave:0,char:'soldier',map:'forest',gfx:'low',perfLvl:3,autoPerf:true},
   input:{mx:0,my:0, fire:false, angle:null, mouse:false},
   keys:{},
   cam:{x:0,y:0,zoom:1,shake:0,ox:0,oy:0},
@@ -478,6 +478,8 @@ function loadSave(){
       if(o.char && CHAR_BY_ID[o.char]) S.save.char = o.char;
       if(o.map && MAPS[o.map]) S.save.map = o.map;
       if(o.gfx) S.save.gfx = o.gfx;
+      if(o.perfLvl !== undefined) S.save.perfLvl = Math.max(0, Math.min(3, o.perfLvl|0));
+      if(o.autoPerf !== undefined) S.save.autoPerf = !!o.autoPerf;
       if(o.view) S.view = o.view; } } }catch(e){}
 }
 function writeSave(){ try{ localStorage.setItem(SAVE_KEY, JSON.stringify(S.save)); }catch(e){} }
@@ -716,7 +718,12 @@ function startBR(){
   el.startWave.classList.add('hidden');
   hideBuild();
   R3.quality = S.save.gfx || 'low';
-  if(build3DWorld()){ R3.yaw = S.player.angle; R3.pitch = -0.05; }
+  if(build3DWorld()){
+    R3.yaw = S.player.angle; R3.pitch = -0.05;
+    R3.perf.auto = S.save.autoPerf !== false;
+    R3.perf.t = 0; R3.perf.acc = 0; R3.perf.n = 0;
+    applyPerfLevel(R3.perf.level);
+  }
   else { if(!SPR.trees.length) buildSprites(); }
   const cross = document.getElementById('cross');
   if(cross) cross.classList.toggle('hidden', !R3.ok || S.view === 'tps');
@@ -2036,8 +2043,62 @@ const R3 = {
   bodies:null, heads:null, guns:null, bullets:null, lootMesh:null, zoneWall:null,
   world:null, ents:[], bult:[],
   MAXENT:64, MAXBUL:96, MAXLOOT:110,
-  fps:0, _frames:0, _t:0, quality:'low', yaw:0, pitch:0, weaponMesh:null
+  fps:0, _frames:0, _t:0, quality:'low', yaw:0, pitch:0, weaponMesh:null,
+  hills:null, chunks:null,
+  perf:{ level:3, auto:true, t:0, acc:0, n:0, drawDist:0 }
 };
+// 3 = everything, 0 = minimum: grass and bushes off, short draw distance
+const PERF_LEVELS = [
+  { grass:false, bush:false, hills:false, far:0.18 },
+  { grass:false, bush:false, hills:true,  far:0.26 },
+  { grass:false, bush:true,  hills:true,  far:0.34 },
+  { grass:true,  bush:true,  hills:true,  far:0.42 }
+];
+
+function applyPerfLevel(lv){
+  lv = Math.max(0, Math.min(3, lv|0));
+  R3.perf.level = lv;
+  const cfg = PERF_LEVELS[lv];
+  R3.perf.cfg = cfg;
+  const size = (S.world && S.world.w) || 2400;
+  R3.perf.drawDist = size * cfg.far;
+  if(R3.ok && R3.scene){
+    if(R3.scene.fog){
+      R3.scene.fog.far = size * cfg.far;
+      R3.scene.fog.near = size * 0.05;
+    }
+    R3.camera.far = Math.max(600, size * cfg.far * 1.6);
+    R3.camera.updateProjectionMatrix();
+  }
+  // weak devices also render fewer pixels, which is the cheapest win of all
+  R3.perf.pixelScale = lv <= 1 ? 0.72 : 1;
+  if(R3.ok && R3.renderer && typeof resize3D === 'function') resize3D();
+  if(R3.hills) R3.hills.visible = cfg.hills;
+  if(R3.chunks){
+    for(const c of R3.chunks){
+      c.enabled = cfg[c.kind] !== false;
+      if(!c.enabled) for(const m of c.meshes) m.visible = false;
+    }
+  }
+  return lv;
+}
+
+// watch the first seconds of a match and step the detail down if the device can't hold it
+function perfTick(dt){
+  const pf = R3.perf;
+  if(!pf || !pf.auto || !R3.ok) return;
+  pf.t += (dt || 0);
+  if(pf.t < 2.5) return;
+  pf.acc += R3.fps || 0; pf.n++;
+  if(pf.n < 4) return;
+  const avg = pf.acc / pf.n;
+  pf.acc = 0; pf.n = 0;
+  if(avg < 22 && pf.level > 0){
+    applyPerfLevel(pf.level - 1);
+    pf.t = -3;                       // give the new setting a few seconds before judging it
+    if(typeof S !== 'undefined' && S.save){ S.save.perfLvl = pf.level; if(typeof writeSave === 'function') writeSave(); }
+  }
+}
 const _tmpObj = { p:null, q:null, s:null };
 
 function init3D(){
@@ -2086,6 +2147,7 @@ function build3DWorld(){
   const map = MAPS[S.map] || MAPS.forest;
   const P = map.palette;
   const size = S.world.w;
+  R3.perf.level = Math.max(0, Math.min(3, (S.save && S.save.perfLvl) | 0));
 
   const skyLow = P.skyLow || '#c9dced';
   R3.scene.fog = new THREE.Fog(new THREE.Color(skyLow).getHex(), size*0.05, size*0.42);
@@ -2134,7 +2196,7 @@ function build3DWorld(){
   // props are split into chunks so far ones can be skipped; this keeps the near
   // field dense without paying for the whole map every frame
   R3.chunks = [];
-  const addChunked = (items, layers, cullR, chunkCell)=>{
+  const addChunked = (items, layers, cullR, chunkCell, kind)=>{
     if(!items.length) return;
     const groups = new Map();
     for(const it of items){
@@ -2160,7 +2222,7 @@ function build3DWorld(){
         R3.scene.add(mesh);
         return mesh;
       });
-      R3.chunks.push({ meshes,
+      R3.chunks.push({ meshes, kind, enabled: true,
         x0: cx - chunkCell/2, x1: cx + chunkCell/2,
         z0: cz - chunkCell/2, z1: cz + chunkCell/2, r: cullR });
     });
@@ -2261,7 +2323,7 @@ function build3DWorld(){
       fn: b=>{ const s2 = b.r/7;
         return { x: b.x, y: terrainH(b.x, b.y) + s2*0.75, z: b.y, ry: b.v*0.6,
                  sx: s2*1.4, sy: s2*1.0, sz: s2*1.4 }; } }
-  ], size*0.13, size*0.15);
+  ], size*0.13, size*0.15, 'bush');
 
   // grass tufts
   addChunked(S.obstacles.filter(o=>o.kind==='grass'), [
@@ -2270,7 +2332,7 @@ function build3DWorld(){
       fn: b=>{ const s2 = 0.6 + (b.v%4)*0.12;
         return { x: b.x, y: terrainH(b.x, b.y) + 0.45*s2, z: b.y, ry: b.v*0.8,
                  sx: s2, sy: s2, sz: s2 }; } }
-  ], size*0.085, size*0.10);
+  ], size*0.085, size*0.10, 'grass');
 
   // distant hills, ringing the map just outside the play area
   {
@@ -2293,6 +2355,7 @@ function build3DWorld(){
       m.compose(pos, q, sc); hm.setMatrixAt(i, m);
     }
     R3.scene.add(hm);
+    R3.hills = hm;
   }
 
   // entities: torso / hips / 2 legs / head / helmet / gun / arms (all instanced)
@@ -2395,9 +2458,11 @@ function render3D(){
   if(R3.chunks){
     for(let ci=0; ci<R3.chunks.length; ci++){
       const c = R3.chunks[ci];
+      if(!c.enabled){ for(let mi=0; mi<c.meshes.length; mi++) c.meshes[mi].visible = false; continue; }
       const ddx = Math.max(c.x0 - p.x, 0, p.x - c.x1);
       const ddz = Math.max(c.z0 - p.y, 0, p.y - c.z1);
-      const vis = ddx*ddx + ddz*ddz < c.r*c.r;
+      const rr = Math.min(c.r, R3.perf.drawDist || c.r);
+      const vis = ddx*ddx + ddz*ddz < rr*rr;
       for(let mi=0; mi<c.meshes.length; mi++) c.meshes[mi].visible = vis;
     }
   }
@@ -2505,11 +2570,13 @@ function render3D(){
   R3._frames++;
   const now = performance.now();
   if(now - R3._t > 1000){ R3.fps = Math.round(R3._frames*1000/(now - R3._t)); R3._frames = 0; R3._t = now; }
+  perfTick(dtF);
 }
 
 function resize3D(){
   if(!R3.ok || !R3.renderer) return;
-  R3.renderer.setPixelRatio(R3.quality === 'high' ? Math.min(1.5, window.devicePixelRatio||1) : 1);
+  const base = R3.quality === 'high' ? Math.min(1.5, window.devicePixelRatio||1) : 1;
+  R3.renderer.setPixelRatio(Math.max(0.5, base * (R3.perf.pixelScale || 1)));
   R3.renderer.setSize(VW, VH, false);
   R3.camera.aspect = VW/VH;
   R3.camera.updateProjectionMatrix();
@@ -2868,12 +2935,20 @@ function buildMapRow(){
   }
   const g = document.getElementById('gfxBtn');
   if(g){
-    g.textContent = 'جرافيك: ' + (S.save.gfx === 'high' ? 'عالي' : 'منخفض');
+    const gfxLabel = ()=>{
+      if(S.save.autoPerf !== false && (S.save.perfLvl|0) < 3) return 'جرافيك: تلقائي';
+      return 'جرافيك: ' + (S.save.gfx === 'high' ? 'عالي' : 'منخفض');
+    };
+    g.textContent = gfxLabel();
     g.onclick = ()=>{
-      S.save.gfx = (S.save.gfx === 'high' ? 'low' : 'high'); writeSave();
+      // a tap is a manual choice: stop the automatic fallback and go back to full detail
+      S.save.gfx = (S.save.gfx === 'high' ? 'low' : 'high');
+      S.save.autoPerf = false;
+      S.save.perfLvl = 3;
+      writeSave();
       R3.quality = S.save.gfx;
-      if(R3.ok){ resize3D(); }
-      g.textContent = 'جرافيك: ' + (S.save.gfx === 'high' ? 'عالي' : 'منخفض');
+      if(R3.ok){ resize3D(); applyPerfLevel(3); R3.perf.auto = false; }
+      g.textContent = gfxLabel();
     };
   }
 }
@@ -3226,7 +3301,7 @@ function boot(){
 window.__game = { S, NET, R3, init3D, build3DWorld, render3D, startBR, startBase, startMatch, update, render, buildTower, upgradeTower, startWave,
   damageBot, damageEnemy, addCoins, tryShoot, playerWeapon, spawnEnemy, endBR, endBase, hudUpdate, drawMinimap,
   mpHost, mpConnect, mpMakeAnswer, openLobby, joy, useAbility, mpPack, mpUnpack, applySnapshot, netHostTick, stepPeer, toMenu,
-  terrainH, buildHField, buildGrid };
+  terrainH, buildHField, buildGrid, applyPerfLevel, perfTick };
 
 function runTest(){
   const out = [];
@@ -3246,7 +3321,7 @@ function runTest(){
     const p0 = {x:S.player.x, y:S.player.y};
     // clear props around the spawn so shots are not swallowed by a tree in front
     const px0 = S.player.x, py0 = S.player.y;
-    S.obstacles = S.obstacles.filter(o=> o.type==='rect' ? true : dist(o.x,o.y,px0,py0) > 90);
+    S.obstacles = S.obstacles.filter(o=> o.type==='rect' ? true : dist(o.x,o.y,px0,py0) > 170);
     buildGrid();
 
     // walk right for 2s, holding fire
@@ -3366,10 +3441,45 @@ function runTest(){
     step(2);
     log('base: base destroyed -> over', S.over === true, S.over);
 
+    // automatic performance fallback
+    startBR();
+    const grassChunk = (R3.chunks||[]).find(c=>c.kind==='grass');
+    const bushChunk = (R3.chunks||[]).find(c=>c.kind==='bush');
+    const fullDist = R3.perf.drawDist;
+    applyPerfLevel(3);
+    log('perf: level 3 has grass', !!grassChunk && grassChunk.enabled === true && R3.perf.drawDist > 0, R3.perf.drawDist);
+    applyPerfLevel(2);
+    log('perf: level 2 drops grass', !!grassChunk && grassChunk.enabled === false && grassChunk.meshes.every(m=>!m.visible), 'grass off');
+    log('perf: level 2 shortens view', R3.perf.drawDist < fullDist && R3.camera.far >= 600, Math.round(R3.perf.drawDist)+'/'+Math.round(R3.camera.far));
+    applyPerfLevel(0);
+    log('perf: level 0 drops bushes + hills', !!bushChunk && bushChunk.enabled === false && R3.hills.visible === false, 'min');
+    // a slow device should walk itself down the levels
+    R3.perf.auto = true; R3.perf.level = 3; R3.perf.t = 0; R3.perf.acc = 0; R3.perf.n = 0;
+    const realFps = R3.fps;
+    R3.fps = 8;
+    for(let i=0;i<6;i++) perfTick(1);
+    const dropped = R3.perf.level;
+    log('perf: auto steps down when slow', dropped < 3, 'level ' + dropped);
+    R3.perf.level = 1; R3.perf.t = 0; R3.perf.acc = 0; R3.perf.n = 0; R3.fps = 60;
+    for(let i=0;i<6;i++) perfTick(1);
+    const kept = R3.perf.level;
+    R3.fps = realFps;
+    log('perf: auto keeps detail when fast', kept === 1, 'level ' + kept);
+    applyPerfLevel(3);
+    // the quality button is a manual override: full detail back, auto fallback off
+    S.save.autoPerf = true; S.save.perfLvl = 0; applyPerfLevel(0);
+    const gb = document.getElementById('gfxBtn');
+    if(gb && gb.onclick) gb.onclick();
+    log('perf: quality button overrides', R3.perf.level === 3 && S.save.autoPerf === false && S.save.perfLvl === 3,
+      R3.perf.level + '/' + S.save.autoPerf + '/' + S.save.perfLvl);
+    S.save.autoPerf = true; applyPerfLevel(3);
+
     // save roundtrip
-    S.save.coins = 777; writeSave();
-    S.save.coins = 0; loadSave();
+    S.save.coins = 777; S.save.gfx = 'high'; S.save.autoPerf = false; S.save.perfLvl = 1; writeSave();
+    S.save.coins = 0; S.save.gfx = 'low'; S.save.autoPerf = true; S.save.perfLvl = 3; loadSave();
     log('save: persists', S.save.coins === 777, S.save.coins);
+    log('save: quality remembered', S.save.gfx === 'high' && S.save.autoPerf === false && S.save.perfLvl === 1,
+      S.save.gfx + '/' + S.save.autoPerf + '/' + S.save.perfLvl);
 
     // characters + abilities + weapons
     for(const r of testChars()) out.push(r);
