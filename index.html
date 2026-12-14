@@ -433,21 +433,21 @@ const TOWER_DEF = {
 const ZONE_STEPS = [1250, 980, 740, 520, 340, 190, 90];
 
 const MAPS = {
-  forest: { name:'الغابة', kind:'forest', size:2400, trees:78, rocks:40, houses:14,
+  forest: { name:'الغابة', kind:'forest', size:2400, trees:1400, rocks:320, houses:30, bushes:2600, grass:9000,
     palette:{ ground:'#22362a', patch:'#2f4a33', dirt:'#4a3f2a', tuft:'#5c8a5c',
       specks:['#1e3125','#28402f','#2d4835','#243a2b','#39543c','#1a2a20'],
       leafLight:'#6fa862', leaf:'#3f7444', leafDark:'#20402a',
       rockLight:'#8b93a0', rock:'#5f6675', rockDark:'#3a4050',
       wall:'#4a5262', roof:'#5d6779', roofEdge:'#8fa0b8', window:'#ffd98a',
       tint:'rgba(30,70,45,.10)', sky:'#7fa9d8', skyLow:'#c9dced' } },
-  desert: { name:'الصحراء', kind:'desert', size:2600, trees:18, rocks:64, houses:10,
+  desert: { name:'الصحراء', kind:'desert', size:2600, trees:520, rocks:400, houses:22, bushes:1200, grass:3600,
     palette:{ ground:'#8a7350', patch:'#a08a60', dirt:'#6d5a3c', tuft:'#c2a878',
       specks:['#957d57','#7d6746','#a08a60','#6f5c3e','#b09a6e','#8a7350'],
       leafLight:'#8fae5a', leaf:'#6d8c42', leafDark:'#45602c',
       rockLight:'#d8c49a', rock:'#b09a70', rockDark:'#7d6a4a',
       wall:'#b9a377', roof:'#cdb78c', roofEdge:'#efe0bb', window:'#7fd6ff',
       tint:'rgba(150,110,50,.12)', sky:'#8fb8e0', skyLow:'#f0dfc0' } },
-  city:   { name:'المدينة', kind:'city', size:2200, trees:16, rocks:10, houses:46,
+  city:   { name:'المدينة', kind:'city', size:2200, trees:450, rocks:180, houses:52, bushes:1400, grass:3000,
     palette:{ ground:'#3a3f47', patch:'#454b55', dirt:'#2e3238', tuft:'#6b7280',
       specks:['#333840','#414751','#2b2f36','#4a515c','#363b43','#242830'],
       leafLight:'#5f8a5a', leaf:'#3c6a3f', leafDark:'#20381f',
@@ -564,17 +564,95 @@ function buildWorld(){
   S.obstacles = [];
   const map = MAPS[S.map] || MAPS.forest;
   const W = S.world.w, H = S.world.h;
+
+  // compounds: hollow buildings made of 4 walls with a doorway gap
+  for(let i=0;i<map.houses;i++){
+    const w = rnd(170,300), h = rnd(150,260);
+    const x = rnd(140, W-140-w), y = rnd(140, H-140-h), t = 20;
+    const doorSide = rndInt(0,3), doorW = 62;
+    const seg = (hx, hy, hw, hh)=> S.obstacles.push({type:'rect', kind:'wall', x:hx, y:hy, w:hw, h:hh, solid:true, house:i});
+    for(const side of [0,1]){
+      const yy = side ? y+h-t : y;
+      if(doorSide === side){
+        const dx = x + (w-doorW)/2;
+        seg(x, yy, dx-x, t); seg(dx+doorW, yy, x+w-(dx+doorW), t);
+      } else seg(x, yy, w, t);
+    }
+    for(const side of [0,1]){
+      const xx = side ? x+w-t : x;
+      if(doorSide === side+2){
+        const dy = y + (h-doorW)/2;
+        seg(xx, y, t, dy-y); seg(xx, dy+doorW, t, y+h-(dy+doorW));
+      } else seg(xx, y, t, h);
+    }
+  }
+
+  const inWall = (x,y,pad)=>{
+    for(const o of S.obstacles){
+      if(o.type !== 'rect') continue;
+      if(x > o.x-pad && x < o.x+o.w+pad && y > o.y-pad && y < o.y+o.h+pad) return true;
+    }
+    return false;
+  };
+
+  // rocks, some scattered, some in stony patches
+  const rockPatches = [];
+  for(let i=0;i<Math.max(4, Math.round(map.rocks/40));i++) rockPatches.push({x:rnd(150,W-150), y:rnd(150,H-150), r:rnd(120,260)});
+  for(let i=0;i<map.rocks;i++){
+    let x, y, tries = 0;
+    do {
+      if(Math.random() < 0.55){ const c = rockPatches[rndInt(0, rockPatches.length-1)]; const a = rnd(0,TAU), d = Math.sqrt(Math.random())*c.r;
+        x = clamp(c.x + Math.cos(a)*d, 70, W-70); y = clamp(c.y + Math.sin(a)*d, 70, H-70); }
+      else { x = rnd(70, W-70); y = rnd(70, H-70); }
+      tries++;
+    } while(tries < 5 && inWall(x,y,30));
+    S.obstacles.push({type:'circle', kind:'rock', x, y, r:rnd(16,30), v:rndInt(0,7), solid:true});
+  }
+
+  // woods: most trees grow in clumps, so the map reads as forest instead of a lawn
+  const clumps = [];
+  const clumpN = Math.max(6, Math.round(map.trees/24));
+  for(let i=0;i<clumpN;i++) clumps.push({x:rnd(160,W-160), y:rnd(160,H-160), r:rnd(110,250)});
+  const clumpSpot = ()=>{
+    const c = clumps[rndInt(0, clumps.length-1)];
+    const a = rnd(0,TAU), d = Math.sqrt(Math.random())*c.r;
+    return {x: clamp(c.x + Math.cos(a)*d, 70, W-70), y: clamp(c.y + Math.sin(a)*d, 70, H-70)};
+  };
+  const treeSpots = [];
   for(let i=0;i<map.trees;i++){
-    S.obstacles.push({type:'circle', kind:'tree', x:rnd(80,W-80), y:rnd(80,H-80), r:rnd(20,34),
+    let sp = null;
+    for(let t=0;t<6;t++){
+      const cand = (Math.random() < 0.22) ? {x: rnd(70,W-70), y: rnd(70,H-70)} : clumpSpot();
+      if(!inWall(cand.x, cand.y, 46)){ sp = cand; break; }
+    }
+    if(!sp) continue;
+    treeSpots.push(sp);
+    S.obstacles.push({type:'circle', kind:'tree', x:sp.x, y:sp.y, r:rnd(20,34),
       v:rndInt(0,8), palm: map.kind==='desert' && Math.random()<0.55, solid:true});
   }
-  for(let i=0;i<map.rocks;i++){
-    S.obstacles.push({type:'circle', kind:'rock', x:rnd(80,W-80), y:rnd(80,H-80), r:rnd(16,30), v:rndInt(0,7), solid:true});
+
+  // bushes hug the trees
+  for(let i=0;i<map.bushes;i++){
+    let x, y;
+    if(treeSpots.length && Math.random() < 0.75){
+      const t = treeSpots[rndInt(0, treeSpots.length-1)];
+      const a = rnd(0,TAU), d = rnd(20, 150);
+      x = clamp(t.x + Math.cos(a)*d, 50, W-50); y = clamp(t.y + Math.sin(a)*d, 50, H-50);
+    } else { x = rnd(50, W-50); y = rnd(50, H-50); }
+    S.obstacles.push({type:'circle', kind:'bush', x, y, r:rnd(9,18), v:rndInt(0,7), solid:false});
   }
-  for(let i=0;i<map.houses;i++){
-    const w = rnd(120,260), h = rnd(110,220);
-    S.obstacles.push({type:'rect', kind:'house', x:rnd(120,W-120-w), y:rnd(120,H-120-h), w, h, solid:true});
+
+  // grass tufts fill the ground around cover
+  for(let i=0;i<map.grass;i++){
+    let x, y;
+    if(treeSpots.length && Math.random() < 0.7){
+      const t = treeSpots[rndInt(0, treeSpots.length-1)];
+      const a = rnd(0,TAU), d = rnd(10, 200);
+      x = clamp(t.x + Math.cos(a)*d, 40, W-40); y = clamp(t.y + Math.sin(a)*d, 40, H-40);
+    } else { x = rnd(40, W-40); y = rnd(40, H-40); }
+    S.obstacles.push({type:'circle', kind:'grass', x, y, r:rnd(6,12), v:rndInt(0,7), solid:false});
   }
+
   // loot
   S.loot = [];
   for(let i=0;i<74;i++){
@@ -599,6 +677,7 @@ function freeSpot(minDistFrom, minD, pad, target){
     const x = rnd(pad||120, S.world.w-(pad||120)), y = rnd(pad||120, S.world.h-(pad||120));
     let ok = true;
     for(const o of S.obstacles){
+      if(o.solid === false) continue;
       const orr = o.type==='circle'? o.r : Math.max(o.w,o.h)*0.5;
       if(dist(x,y,o.x + (o.type==='rect'?o.w/2:0), o.y + (o.type==='rect'?o.h/2:0)) < orr+34){ ok=false; break; }
     }
@@ -625,6 +704,8 @@ function startBR(){
     const s = freeSpot(S.player, 380, 150, rnd(420, 1150));
     S.bots.push(makeBot(s.x, s.y));
   }
+  if(typeof buildHField === 'function') buildHField();
+  if(typeof buildGrid === 'function') buildGrid();
   const zr = S.world.w*0.62;
   S.zone = {cx: S.world.w/2, cy: S.world.h/2, r: zr, target: zr, phase: 0, state:'wait', timer: 20};
   S.zone.steps = ZONE_STEPS.map(v=>v*(S.world.w/2400));
@@ -818,6 +899,7 @@ function startBase(){
   S.scene='base'; S.paused=false; S.over=false; S.t=0;
   S.world = {w:760,h:1240};
   S.obstacles = []; S.bullets=[]; S.particles=[]; S.floaters=[]; S.loot=[]; S.bots=[]; S.feed=[];
+  S.grid = null;
   S.base = {x:380, y:1108, r:54, hp:1400, maxhp:1400, hitFlash:0};
   S.slots = [];
   const cols = [148, 380, 612], rows = [930, 748, 566];
@@ -927,10 +1009,82 @@ function endWaveIfClear(){
   }
 }
 /* ================= update ================= */
+let HF = null;
+function buildHField(){
+  const w = S.world.w, h = S.world.h, cell = 64;
+  const gw = Math.ceil(w/cell)+1, gh = Math.ceil(h/cell)+1;
+  const arr = new Float32Array(gw*gh);
+  const amp = w * 0.0042;
+  for(let j=0;j<gh;j++) for(let i=0;i<gw;i++){
+    const x = i*cell, y = j*cell;
+    const v = Math.sin(x*0.0021 + 0.7)*0.55 + Math.cos(y*0.0024 - 1.1)*0.5 + Math.sin((x*0.9 + y*1.1)*0.0013)*0.45;
+    arr[j*gw+i] = v*amp;
+  }
+  const rects = S.obstacles.filter(o=>o.type==='rect');
+  const bases = rects.map(o=>{
+    const cx = Math.min(gw-1.001, Math.max(0, (o.x+o.w/2)/cell));
+    const cy = Math.min(gh-1.001, Math.max(0, (o.y+o.h/2)/cell));
+    const i0 = Math.floor(cx), j0 = Math.floor(cy), tx = cx-i0, ty = cy-j0;
+    const a = arr[j0*gw+i0], b = arr[j0*gw+i0+1], c = arr[(j0+1)*gw+i0], d = arr[(j0+1)*gw+i0+1];
+    return (a*(1-tx)+b*tx)*(1-ty) + (c*(1-tx)+d*tx)*ty;
+  });
+  const pad = 190;
+  rects.forEach((o, k)=>{
+    const base = bases[k];
+    const i0 = Math.max(0, Math.floor((o.x-pad)/cell)), i1 = Math.min(gw-1, Math.ceil((o.x+o.w+pad)/cell));
+    const j0 = Math.max(0, Math.floor((o.y-pad)/cell)), j1 = Math.min(gh-1, Math.ceil((o.y+o.h+pad)/cell));
+    for(let j=j0;j<=j1;j++) for(let i=i0;i<=i1;i++){
+      const x = i*cell, y = j*cell;
+      const dx = Math.max(o.x - x, 0, x - (o.x+o.w));
+      const dy = Math.max(o.y - y, 0, y - (o.y+o.h));
+      const d = Math.sqrt(dx*dx + dy*dy);
+      if(d >= pad) continue;
+      const wt = 1 - d/pad;
+      const idx = j*gw+i;
+      arr[idx] = arr[idx]*(1-wt) + base*wt;
+    }
+  });
+  HF = { cell, gw, gh, arr };
+}
+function terrainH(x, y){
+  if(!HF) return 0;
+  const fx = Math.min(HF.gw-1.001, Math.max(0, x/HF.cell));
+  const fy = Math.min(HF.gh-1.001, Math.max(0, y/HF.cell));
+  const i = Math.floor(fx), j = Math.floor(fy), tx = fx-i, ty = fy-j;
+  const gw = HF.gw, arr = HF.arr;
+  const a = arr[j*gw+i], b = arr[j*gw+i+1], c = arr[(j+1)*gw+i], d = arr[(j+1)*gw+i+1];
+  return (a*(1-tx)+b*tx)*(1-ty) + (c*(1-tx)+d*tx)*ty;
+}
+
+function buildGrid(){
+  const cell = 220;
+  const g = { cell, w: Math.ceil(S.world.w/cell), h: Math.ceil(S.world.h/cell), c: [] };
+  for(let i=0;i<g.w*g.h;i++) g.c.push([]);
+  for(const o of S.obstacles){
+    if(o.solid === false) continue;
+    const x0 = o.type==='circle' ? o.x-o.r : o.x, x1 = o.type==='circle' ? o.x+o.r : o.x+o.w;
+    const y0 = o.type==='circle' ? o.y-o.r : o.y, y1 = o.type==='circle' ? o.y+o.r : o.y+o.h;
+    for(let cy = Math.floor(y0/cell); cy <= Math.floor(y1/cell); cy++)
+      for(let cx = Math.floor(x0/cell); cx <= Math.floor(x1/cell); cx++)
+        if(cx>=0 && cy>=0 && cx<g.w && cy<g.h) g.c[cy*g.w+cx].push(o);
+  }
+  S.grid = g;
+}
+function eachNear(x, y, cb){
+  const g = S.grid;
+  if(!g){ for(const o of S.obstacles) if(o.solid !== false) cb(o); return; }
+  const cx = Math.floor(x/g.cell), cy = Math.floor(y/g.cell);
+  for(let j=cy-1;j<=cy+1;j++) for(let i=cx-1;i<=cx+1;i++){
+    if(i<0||j<0||i>=g.w||j>=g.h) continue;
+    const arr = g.c[j*g.w+i];
+    for(let k=0;k<arr.length;k++) cb(arr[k]);
+  }
+}
+
 function collide(e){
   e.x = clamp(e.x, e.r, S.world.w-e.r);
   e.y = clamp(e.y, e.r, S.world.h-e.r);
-  for(const o of S.obstacles){
+  eachNear(e.x, e.y, (o)=>{
     if(o.type === 'circle'){
       const d = dist(e.x,e.y,o.x,o.y), min = e.r + o.r;
       if(d < min && d > 0.001){ const nx=(e.x-o.x)/d, ny=(e.y-o.y)/d; e.x = o.x+nx*min; e.y = o.y+ny*min; }
@@ -946,14 +1100,16 @@ function collide(e){
         }
       }
     }
-  }
+  });
 }
 function hitsObstacle(x,y,pad){
-  for(const o of S.obstacles){
-    if(o.type==='circle'){ if(d2(x,y,o.x,o.y) < (o.r+pad)*(o.r+pad)) return true; }
-    else if(x > o.x-pad && x < o.x+o.w+pad && y > o.y-pad && y < o.y+o.h+pad) return true;
-  }
-  return false;
+  let hit = false;
+  eachNear(x, y, (o)=>{
+    if(hit) return;
+    if(o.type==='circle'){ if(d2(x,y,o.x,o.y) < (o.r+pad)*(o.r+pad)) hit = true; }
+    else if(x > o.x-pad && x < o.x+o.w+pad && y > o.y-pad && y < o.y+o.h+pad) hit = true;
+  });
+  return hit;
 }
 
 function updatePlayer(dt){
@@ -1501,7 +1657,13 @@ function drawGround(){
 function drawObstacles(){
   const map = MAPS[S.map] || MAPS.forest;
   if(!SPR.trees.length) buildSprites();
+  const vr = viewRect();
   for(const o of S.obstacles){
+    if(o.solid === false) continue;
+    const pad = o.type === 'circle' ? o.r*4.6 : 0;
+    if(o.type === 'circle'){
+      if(o.x + pad < vr.x || o.x - pad > vr.x + vr.w || o.y + pad < vr.y || o.y - pad > vr.y + vr.h) continue;
+    } else if(o.x + o.w < vr.x || o.x > vr.x + vr.w || o.y + o.h < vr.y || o.y > vr.y + vr.h) continue;
     if(o.type === 'circle'){
       if(o.kind === 'tree'){
         const sp = (o.palm ? SPR.palms[0] : SPR.trees[o.v % SPR.trees.length]) || SPR.trees[0];
@@ -1896,7 +2058,7 @@ function init3D(){
   R3.renderer.setSize(VW, VH, false);
   R3.renderer.setClearColor(0x0b1016, 1);
   R3.scene = new THREE.Scene();
-  R3.camera = new THREE.PerspectiveCamera(80, VW/VH, 0.15, 420);
+  R3.camera = new THREE.PerspectiveCamera(80, VW/VH, 0.15, 2000);
   R3.ok = true;
   return true;
 }
@@ -1919,19 +2081,26 @@ function disposeWorld(){
 function build3DWorld(){
   if(!init3D()) return false;
   disposeWorld();
+  R3.camera.far = 2000;
+  R3.camera.updateProjectionMatrix();
   const map = MAPS[S.map] || MAPS.forest;
   const P = map.palette;
   const size = S.world.w;
 
   const skyLow = P.skyLow || '#c9dced';
-  R3.scene.fog = new THREE.Fog(new THREE.Color(skyLow).getHex(), size*0.12, size*0.52);
-  const skyC = mkCanvas(4, 160), sg = skyC.getContext('2d');
-  const sgrd = sg.createLinearGradient(0,0,0,160);
+  R3.scene.fog = new THREE.Fog(new THREE.Color(skyLow).getHex(), size*0.05, size*0.42);
+  const skyC = mkCanvas(4, 256), sg = skyC.getContext('2d');
+  const sgrd = sg.createLinearGradient(0,0,0,256);
   sgrd.addColorStop(0, P.sky || '#7fa9d8');
-  sgrd.addColorStop(0.62, skyLow);
+  sgrd.addColorStop(0.55, skyLow);
   sgrd.addColorStop(1, skyLow);
-  sg.fillStyle = sgrd; sg.fillRect(0,0,4,160);
-  R3.scene.background = new THREE.CanvasTexture(skyC);
+  sg.fillStyle = sgrd; sg.fillRect(0,0,4,256);
+  const skyTex = new THREE.CanvasTexture(skyC);
+  skyTex.generateMipmaps = false;
+  skyTex.minFilter = THREE.LinearFilter;
+  skyTex.wrapS = skyTex.wrapT = THREE.ClampToEdgeWrapping;
+  skyTex.needsUpdate = true;
+  R3.scene.background = skyTex;
 
   const hemi = new THREE.HemisphereLight(0xdff0ff, new THREE.Color(P.ground).getHex(), 1.0);
   R3.scene.add(hemi);
@@ -1946,55 +2115,107 @@ function build3DWorld(){
   tex.repeat.set(Math.max(2, size/520), Math.max(2, size/520));
   tex.anisotropy = 1;
   const gMat = new THREE.MeshLambertMaterial({ map: tex });
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(size, size), gMat);
+  const seg = 40;
+  const gGeo = new THREE.PlaneGeometry(size, size, seg, seg);
+  {
+    const posA = gGeo.attributes.position;
+    for(let i=0;i<posA.count;i++){
+      const vx = posA.getX(i), vy = posA.getY(i);
+      posA.setZ(i, terrainH(size/2 + vx, size/2 - vy));
+    }
+    posA.needsUpdate = true;
+    gGeo.computeVertexNormals();
+  }
+  const ground = new THREE.Mesh(gGeo, gMat);
   ground.rotation.x = -Math.PI/2;
   ground.position.set(size/2, 0, size/2);
   R3.scene.add(ground);
 
-  // vegetation + rocks as instanced meshes
-  const trees = S.obstacles.filter(o=>o.type==='circle' && o.kind==='tree');
-  const rocks = S.obstacles.filter(o=>o.type==='circle' && o.kind==='rock');
+  // props are split into chunks so far ones can be skipped; this keeps the near
+  // field dense without paying for the whole map every frame
+  R3.chunks = [];
+  const addChunked = (items, layers, cullR, chunkCell)=>{
+    if(!items.length) return;
+    const groups = new Map();
+    for(const it of items){
+      const k = Math.floor(it.x/chunkCell) + ':' + Math.floor(it.y/chunkCell);
+      let g = groups.get(k); if(!g) groups.set(k, g = []);
+      g.push(it);
+    }
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(),
+          v = new THREE.Vector3(), sc = new THREE.Vector3();
+    groups.forEach((arr, k)=>{
+      const parts = k.split(':');
+      const cx = (Number(parts[0]) + 0.5) * chunkCell, cz = (Number(parts[1]) + 0.5) * chunkCell;
+      const meshes = layers.map(L=>{
+        const mesh = new THREE.InstancedMesh(L.geo, L.mat, arr.length);
+        mesh.frustumCulled = false;
+        for(let i=0;i<arr.length;i++){
+          const t = L.fn(arr[i]);
+          e.set(t.rx||0, t.ry||0, t.rz||0); q.setFromEuler(e);
+          v.set(t.x, t.y, t.z); sc.set(t.sx, t.sy, t.sz);
+          m4.compose(v, q, sc); mesh.setMatrixAt(i, m4);
+        }
+        mesh.instanceMatrix.needsUpdate = true;
+        R3.scene.add(mesh);
+        return mesh;
+      });
+      R3.chunks.push({ meshes,
+        x0: cx - chunkCell/2, x1: cx + chunkCell/2,
+        z0: cz - chunkCell/2, z1: cz + chunkCell/2, r: cullR });
+    });
+  };
+
+  const addInstanced = (items, layers)=>{
+    if(!items.length) return;
+    const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(),
+          v = new THREE.Vector3(), sc = new THREE.Vector3();
+    for(const L of layers){
+      const mesh = new THREE.InstancedMesh(L.geo, L.mat, items.length);
+      for(let i=0;i<items.length;i++){
+        const t = L.fn(items[i]);
+        e.set(t.rx||0, t.ry||0, t.rz||0); q.setFromEuler(e);
+        v.set(t.x, t.y, t.z); sc.set(t.sx, t.sy, t.sz);
+        m4.compose(v, q, sc); mesh.setMatrixAt(i, m4);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+      R3.scene.add(mesh);
+    }
+  };
+
+  const trees = S.obstacles.filter(o=>o.kind==='tree');
+  const rocks = S.obstacles.filter(o=>o.kind==='rock');
   const houses = S.obstacles.filter(o=>o.type==='rect');
 
-  if(trees.length){
-    const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.28,0.4,2.2,5),
-      new THREE.MeshLambertMaterial({ color: 0x4a3624 }), trees.length);
-    const leaf = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 6),
-      new THREE.MeshLambertMaterial({ color: new THREE.Color(P.leaf).getHex() }), trees.length);
-    const leaf2 = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 6),
-      new THREE.MeshLambertMaterial({ color: new THREE.Color(P.leafDark).getHex() }), trees.length);
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3();
-    trees.forEach((t,i)=>{
-      const h = 3.4 + (t.v%5)*0.7;
-      const rw = (t.r/15) * 1.15;
-      pos.set(t.x, 1.1, t.y); sc.set(1, 1, 1); q.setFromAxisAngle(new THREE.Vector3(0,1,0), t.v*0.7);
-      m.compose(pos, q, sc); trunk.setMatrixAt(i, m);
-      pos.set(t.x, h*0.55, t.y); sc.set(rw*2.1, h*0.75, rw*2.1);
-      m.compose(pos, q, sc); leaf.setMatrixAt(i, m);
-      pos.set(t.x, h*0.95, t.y); sc.set(rw*1.4, h*0.6, rw*1.4);
-      m.compose(pos, q, sc); leaf2.setMatrixAt(i, m);
-    });
-    R3.scene.add(trunk, leaf, leaf2);
-  }
-  if(rocks.length){
-    const rock = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0),
-      new THREE.MeshLambertMaterial({ color: new THREE.Color(P.rock).getHex() }), rocks.length);
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3();
-    rocks.forEach((r,i)=>{
-      const s = r.r/13;
-      pos.set(r.x, s*0.55, r.y); sc.set(s, s*0.8, s);
-      q.setFromEuler(new THREE.Euler(r.v*0.4, r.v*0.9, r.v*0.2));
-      m.compose(pos, q, sc); rock.setMatrixAt(i, m);
-    });
-    R3.scene.add(rock);
-  }
+  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x4a3624 });
+  const leafMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(P.leaf).getHex() });
+  const leafDarkMat = new THREE.MeshLambertMaterial({ color: new THREE.Color(P.leafDark).getHex() });
+  addInstanced(trees, [
+    { geo: new THREE.CylinderGeometry(0.3, 0.45, 2.8, 3, 1, true), mat: trunkMat, fn: t=>({
+        x: t.x, y: terrainH(t.x, t.y) + 1.4, z: t.y, ry: t.v*0.7, sx: 1, sy: 1, sz: 1 }) },
+    { geo: new THREE.ConeGeometry(1, 1, 6), mat: leafMat, fn: t=>{
+        const h = 5.4 + (t.v%5)*1.7, rw = (t.r/15) * 1.6;
+        return { x: t.x, y: terrainH(t.x, t.y) + h*0.52, z: t.y, ry: t.v*0.7,
+                 sx: rw*3.2, sy: h, sz: rw*3.2 }; } }
+  ]);
+
+  addInstanced(rocks, [
+    { geo: new THREE.IcosahedronGeometry(1, 0),
+      mat: new THREE.MeshLambertMaterial({ color: new THREE.Color(P.rock).getHex() }),
+      fn: r=>{ const s2 = r.r/12;
+        return { x: r.x, y: terrainH(r.x, r.y) + s2*0.5, z: r.y,
+                 rx: r.v*0.4, ry: r.v*0.9, rz: r.v*0.2, sx: s2*1.2, sy: s2*0.85, sz: s2*1.2 }; } }
+  ]);
+
+  // walls: each rect is a thin box, so buildings are hollow and enterable
   if(houses.length){
     const box = new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),
       new THREE.MeshLambertMaterial({ color: new THREE.Color(P.wall).getHex() }), houses.length);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3();
     houses.forEach((h,i)=>{
-      const hh = 3.2 + (i%3)*0.8;
-      pos.set(h.x + h.w/2, hh/2, h.y + h.h/2); sc.set(h.w, hh, h.h);
+      const hh = 3.0 + ((h.house||0)%3)*0.35;
+      const gy = terrainH(h.x + h.w/2, h.y + h.h/2);
+      pos.set(h.x + h.w/2, hh/2 + gy, h.y + h.h/2); sc.set(h.w, hh, h.h);
       q.setFromAxisAngle(new THREE.Vector3(0,1,0), 0);
       m.compose(pos, q, sc); box.setMatrixAt(i, m);
     });
@@ -2002,11 +2223,76 @@ function build3DWorld(){
     const roof = new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),
       new THREE.MeshLambertMaterial({ color: new THREE.Color(P.roof).getHex() }), houses.length);
     houses.forEach((h,i)=>{
-      const hh = 3.2 + (i%3)*0.8;
-      pos.set(h.x + h.w/2, hh + 0.15, h.y + h.h/2); sc.set(h.w + 0.5, 0.3, h.h + 0.5);
+      const hh = 3.0 + ((h.house||0)%3)*0.35;
+      const gy = terrainH(h.x + h.w/2, h.y + h.h/2);
+      pos.set(h.x + h.w/2, hh + 0.1 + gy, h.y + h.h/2); sc.set(h.w + 0.3, 0.22, h.h + 0.3);
       m.compose(pos, q, sc); roof.setMatrixAt(i, m);
     });
     R3.scene.add(roof);
+  }
+
+  // floors, so interiors read as rooms
+  {
+    const byHouse = {};
+    houses.forEach(h=>{
+      const k = h.house || 0;
+      const b = byHouse[k] || (byHouse[k] = {x0:1e9, y0:1e9, x1:-1e9, y1:-1e9});
+      b.x0 = Math.min(b.x0, h.x); b.y0 = Math.min(b.y0, h.y);
+      b.x1 = Math.max(b.x1, h.x + h.w); b.y1 = Math.max(b.y1, h.y + h.h);
+    });
+    const list = Object.keys(byHouse).map(k=>byHouse[k]);
+    if(list.length){
+      const fm = new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1),
+        new THREE.MeshLambertMaterial({ color: new THREE.Color(P.dirt).getHex() }), list.length);
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3();
+      list.forEach((b,i)=>{
+        const cx = (b.x0+b.x1)/2, cy = (b.y0+b.y1)/2;
+        pos.set(cx, terrainH(cx, cy) + 0.06, cy);
+        sc.set(b.x1-b.x0, 0.12, b.y1-b.y0);
+        m.compose(pos, q, sc); fm.setMatrixAt(i, m);
+      });
+      R3.scene.add(fm);
+    }
+  }
+
+  // bushes
+  addChunked(S.obstacles.filter(o=>o.kind==='bush'), [
+    { geo: new THREE.IcosahedronGeometry(1, 0), mat: leafMat,
+      fn: b=>{ const s2 = b.r/7;
+        return { x: b.x, y: terrainH(b.x, b.y) + s2*0.75, z: b.y, ry: b.v*0.6,
+                 sx: s2*1.4, sy: s2*1.0, sz: s2*1.4 }; } }
+  ], size*0.13, size*0.15);
+
+  // grass tufts
+  addChunked(S.obstacles.filter(o=>o.kind==='grass'), [
+    { geo: new THREE.ConeGeometry(0.34, 0.95, 4),
+      mat: new THREE.MeshLambertMaterial({ color: new THREE.Color(P.tuft || P.leafDark).getHex() }),
+      fn: b=>{ const s2 = 0.6 + (b.v%4)*0.12;
+        return { x: b.x, y: terrainH(b.x, b.y) + 0.45*s2, z: b.y, ry: b.v*0.8,
+                 sx: s2, sy: s2, sz: s2 }; } }
+  ], size*0.085, size*0.10);
+
+  // distant hills, ringing the map just outside the play area
+  {
+    const n = 34;
+    const hm = new THREE.InstancedMesh(new THREE.ConeGeometry(1, 1, 5),
+      new THREE.MeshLambertMaterial({ color: new THREE.Color(P.leafDark).getHex() }), n);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), pos = new THREE.Vector3();
+    for(let i=0;i<n;i++){
+      const side = i % 4, t = rnd(0, size);
+      const out = rnd(70, size*0.18);
+      let hx, hz;
+      if(side === 0){ hx = t; hz = -out; }
+      else if(side === 1){ hx = t; hz = size + out; }
+      else if(side === 2){ hx = -out; hz = t; }
+      else { hx = size + out; hz = t; }
+      const hgt = size * rnd(0.07, 0.15);
+      pos.set(hx, hgt*0.42, hz);
+      sc.set(size*rnd(0.05,0.09), hgt, size*rnd(0.05,0.09));
+      q.setFromEuler(new THREE.Euler(0, rnd(0,TAU), 0));
+      m.compose(pos, q, sc); hm.setMatrixAt(i, m);
+    }
+    R3.scene.add(hm);
   }
 
   // entities: torso / hips / 2 legs / head / helmet / gun / arms (all instanced)
@@ -2105,13 +2391,23 @@ function render3D(){
   const nowT = performance.now();
   const dtF = Math.min(0.1, (nowT - (R3._prevT || nowT)) / 1000) || 0.016;
   R3._prevT = nowT;
-  const eye = 1.62;
+  const pgy = terrainH(p.x, p.y);
+  if(R3.chunks){
+    for(let ci=0; ci<R3.chunks.length; ci++){
+      const c = R3.chunks[ci];
+      const ddx = Math.max(c.x0 - p.x, 0, p.x - c.x1);
+      const ddz = Math.max(c.z0 - p.y, 0, p.y - c.z1);
+      const vis = ddx*ddx + ddz*ddz < c.r*c.r;
+      for(let mi=0; mi<c.meshes.length; mi++) c.meshes[mi].visible = vis;
+    }
+  }
+  const eye = 1.62 + pgy;
   const cp = Math.cos(R3.pitch), sp = Math.sin(R3.pitch);
   const dx = Math.cos(p.angle)*cp, dz = Math.sin(p.angle)*cp;
   const tps = (S.view === 'tps');
   if(tps){
     const back = 4.2;
-    R3.camera.position.set(p.x - dx*back, Math.max(0.9, eye - sp*back + 1.1), p.y - dz*back);
+    R3.camera.position.set(p.x - dx*back, Math.max(pgy + 0.9, eye - sp*back + 1.1), p.y - dz*back);
     R3.camera.lookAt(p.x + dx*8, eye + sp*8, p.y + dz*8);
   } else {
     R3.camera.position.set(p.x, eye, p.y);
@@ -2148,17 +2444,18 @@ function render3D(){
     b._walk = (b._walk || 0) + (moving ? Math.min(1.9, spd / 110) * dtF * 9 : 0);
     const sw = moving ? Math.sin(b._walk) * 0.6 : 0;
     const bob = moving ? Math.abs(Math.sin(b._walk)) * 0.035 : 0;
-    const hipY = 0.74 + bob, shoY = 1.42 + bob, torY = 1.16 + bob;
+    const gy = terrainH(b.x, b.y);
+    const hipY = 0.74 + bob + gy, shoY = 1.42 + bob + gy, torY = 1.16 + bob + gy;
     setInst(R3.bodies, i, b.x, torY, b.y, b.angle, 1, 1, 1);   setColor(R3.bodies, i, bodyCol);
     setInst(R3.vest, i, b.x, torY + 0.04, b.y, b.angle, 1, 1, 1); setColor(R3.vest, i, shade(col, -0.42));
     setInst(R3.pack, i, b.x - ca*0.24, torY + 0.02, b.y - sa*0.24, b.angle, 1, 1, 1); setColor(R3.pack, i, shade(col, -0.55));
-    setInst(R3.hips, i, b.x, 0.80 + bob, b.y, b.angle, 1, 1, 1); setColor(R3.hips, i, shade(col, -0.3));
+    setInst(R3.hips, i, b.x, 0.80 + bob + gy, b.y, b.angle, 1, 1, 1); setColor(R3.hips, i, shade(col, -0.3));
     setInst(R3.legL, i, b.x + rx*0.11, hipY, b.y + rz*0.11, b.angle, 1, 1, 1, sw);  setColor(R3.legL, i, shade(col, -0.5));
     setInst(R3.legR, i, b.x - rx*0.11, hipY, b.y - rz*0.11, b.angle, 1, 1, 1, -sw); setColor(R3.legR, i, shade(col, -0.5));
-    setInst(R3.heads, i, b.x, 1.58 + bob, b.y, b.angle, 1, 1, 1); setColor(R3.heads, i, hurt ? '#ffffff' : '#c99a76');
-    setInst(R3.helmet, i, b.x, 1.60 + bob, b.y, b.angle, 1, 1, 1); setColor(R3.helmet, i, shade(col, -0.28));
-    setInst(R3.visor, i, b.x + ca*0.12, 1.57 + bob, b.y + sa*0.12, b.angle, 1, 1, 1); setColor(R3.visor, i, '#1b2430');
-    setInst(R3.guns, i, b.x + ca*0.40, 1.22 + bob, b.y + sa*0.40, b.angle, 1, 1, 1); setColor(R3.guns, i, '#2b3138');
+    setInst(R3.heads, i, b.x, 1.58 + bob + gy, b.y, b.angle, 1, 1, 1); setColor(R3.heads, i, hurt ? '#ffffff' : '#c99a76');
+    setInst(R3.helmet, i, b.x, 1.60 + bob + gy, b.y, b.angle, 1, 1, 1); setColor(R3.helmet, i, shade(col, -0.28));
+    setInst(R3.visor, i, b.x + ca*0.12, 1.57 + bob + gy, b.y + sa*0.12, b.angle, 1, 1, 1); setColor(R3.visor, i, '#1b2430');
+    setInst(R3.guns, i, b.x + ca*0.40, 1.22 + bob + gy, b.y + sa*0.40, b.angle, 1, 1, 1); setColor(R3.guns, i, '#2b3138');
     setInst(R3.armL, i, b.x + rx*0.27 + ca*0.05, shoY, b.y + rz*0.27 + sa*0.05, b.angle, 1, 1, 1, -1.25 + sw*0.25); setColor(R3.armL, i, shade(col, -0.34));
     setInst(R3.armR, i, b.x - rx*0.27 + ca*0.05, shoY, b.y - rz*0.27 + sa*0.05, b.angle, 1, 1, 1, -1.25 - sw*0.25); setColor(R3.armR, i, shade(col, -0.34));
     i++;
@@ -2176,7 +2473,7 @@ function render3D(){
   let bi = 0;
   for(const b of S.bullets){
     if(bi >= R3.MAXBUL) break;
-    setInst(R3.bullets, bi++, b.x, 1.3, b.y, 0, 1, 1, 1);
+    setInst(R3.bullets, bi++, b.x, 1.3 + terrainH(b.x, b.y), b.y, 0, 1, 1, 1);
   }
   for(let k=bi;k<R3.MAXBUL;k++) setInst(R3.bullets, k, 0, -999, 0, 0, 0.001,0.001,0.001);
   R3.bullets.count = Math.max(1,bi);
@@ -2187,7 +2484,7 @@ function render3D(){
   for(const l of S.loot){
     if(l.taken) continue;
     if(li >= R3.MAXLOOT) break;
-    setInst(R3.lootMesh, li, l.x, 0.35, l.y, S.t*0.8, 1, 1, 1);
+    setInst(R3.lootMesh, li, l.x, 0.35 + terrainH(l.x, l.y), l.y, S.t*0.8, 1, 1, 1);
     setColor(R3.lootMesh, li, l.kind === 'med' ? '#ff6b8a' : l.kind === 'armor' ? '#8ad7ff' : '#ffd166');
     li++;
   }
@@ -2928,7 +3225,8 @@ function boot(){
 /* ================= selftest + screenshots ================= */
 window.__game = { S, NET, R3, init3D, build3DWorld, render3D, startBR, startBase, startMatch, update, render, buildTower, upgradeTower, startWave,
   damageBot, damageEnemy, addCoins, tryShoot, playerWeapon, spawnEnemy, endBR, endBase, hudUpdate, drawMinimap,
-  mpHost, mpConnect, mpMakeAnswer, openLobby, joy, useAbility, mpPack, mpUnpack, applySnapshot, netHostTick, stepPeer, toMenu };
+  mpHost, mpConnect, mpMakeAnswer, openLobby, joy, useAbility, mpPack, mpUnpack, applySnapshot, netHostTick, stepPeer, toMenu,
+  terrainH, buildHField, buildGrid };
 
 function runTest(){
   const out = [];
@@ -2946,13 +3244,18 @@ function runTest(){
     log('br: obstacles', S.obstacles.length >= 100, S.obstacles.length);
     log('br: loot', S.loot.length >= 40, S.loot.length);
     const p0 = {x:S.player.x, y:S.player.y};
+    // clear props around the spawn so shots are not swallowed by a tree in front
+    const px0 = S.player.x, py0 = S.player.y;
+    S.obstacles = S.obstacles.filter(o=> o.type==='rect' ? true : dist(o.x,o.y,px0,py0) > 90);
+    buildGrid();
 
     // walk right for 2s, holding fire
+    const wp0 = S.player.weapon, mag0 = S.player.mag[wp0];
     S.input.fire = true;
-    step(2, ()=>{ joy.active = true; joy.nx = 1; joy.ny = 0; });
+    step(2, ()=>{ joy.active = true; joy.nx = 1; joy.ny = 0; S.input.fire = true; });
     log('br: player moved', dist(p0.x,p0.y,S.player.x,S.player.y) > 20, Math.round(dist(p0.x,p0.y,S.player.x,S.player.y)));
     log('br: player in bounds', S.player.x>=0 && S.player.x<=S.world.w && S.player.y>=0 && S.player.y<=S.world.h, S.player.x.toFixed(0)+','+S.player.y.toFixed(0));
-    log('br: fired bullets', S.bullets.length > 0 || S.player.mag.pistol < 12, S.bullets.length+'/'+S.player.mag.pistol);
+    log('br: fired bullets', S.bullets.length > 0 || S.player.mag[wp0] < mag0, S.bullets.length+'/'+wp0+':'+S.player.mag[wp0]+'/'+mag0);
 
     // force a kill
     const victim = S.bots.find(b=>b.alive);
@@ -3138,6 +3441,13 @@ function testChars(){
   b2.x = S.player.x + 150; b2.y = S.player.y + 30; b2.hp = 300; b2.maxhp = 300;
   S.player.angle = 0; R3.yaw = 0; S.player.cd = 0; S.input.fire = false;
   S.bots.forEach(b=>{ if(b!==b1 && b!==b2){ b.x = 2000; b.y = 2000; } });
+  // clear walls from the firing lane so this measures splash, not a wall hit
+  const px0 = S.player.x, py0 = S.player.y;
+  S.obstacles = S.obstacles.filter(o=>{
+    if(o.type==='rect') return !(o.x < px0+260 && o.x+o.w > px0-60 && o.y < py0+180 && o.y+o.h > py0-180);
+    return dist(o.x, o.y, px0, py0) > 220;
+  });
+  buildGrid();
   tryShoot();
   for(let i=0;i<45;i++){ readInput(); update(1/60); }
   log('rpg: splash hits two bots', b1.hp < 300 && b2.hp < 300, Math.round(b1.hp)+'/'+Math.round(b2.hp));
@@ -3150,6 +3460,9 @@ function testInput(){
   const log = (n, ok, info)=> out.push({name:n, ok:!!ok, info: info===undefined?'':String(info)});
   startBR();
   const p0 = {x:S.player.x, y:S.player.y};
+  // this test measures input plumbing, so clear props that could block the walk
+  S.obstacles = S.obstacles.filter(o=> dist(o.x + (o.type==='rect'?o.w/2:0), o.y + (o.type==='rect'?o.h/2:0), p0.x, p0.y) > 200);
+  buildGrid();
   firePointer('pointerdown', 80, VH*0.75);
   log('ui: joystick on', joy.active === true, joy.active);
   firePointer('pointermove', 80 + 50, VH*0.75);
