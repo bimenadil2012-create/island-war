@@ -337,8 +337,37 @@ const SFX = (function(){
     g.gain.exponentialRampToValueAtTime(0.0001,t+dur);
     o.connect(g); g.connect(a.destination); o.start(t); o.stop(t+dur+0.02);
   }
+  let noiseBuf = null;
+  function noise(){
+    const a = ctxA(); if(!a) return null;
+    if(!noiseBuf){
+      const len = Math.floor(a.sampleRate * 0.4);
+      noiseBuf = a.createBuffer(1, len, a.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for(let i=0;i<len;i++) d[i] = Math.random()*2-1;
+    }
+    return noiseBuf;
+  }
+  function burst(vol, dur, type, freq, q){
+    if(muted) return; const a = ctxA(); if(!a) return;
+    const buf = noise(); if(!buf) return;
+    const src = a.createBufferSource(); src.buffer = buf;
+    const f = a.createBiquadFilter(); f.type = type || 'lowpass'; f.frequency.value = freq || 800; f.Q.value = q || 1;
+    const g = a.createGain(); const t = a.currentTime;
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f); f.connect(g); g.connect(a.destination);
+    src.start(t); src.stop(t + dur + 0.02);
+  }
   return {
     resume(){ const a=ctxA(); if(a&&a.state==='suspended') a.resume(); },
+    foot(){ burst(0.035, 0.09, 'lowpass', 420, 1.2); },
+    shot(dist){
+      const v = 0.09 / (1 + (dist||0) / 14);
+      burst(v * 1.6, 0.11, 'highpass', 900, 0.8);
+      tone(rnd(160,200), 0.09, 'square', v, 70);
+    },
+    hitmark(){ tone(1400, 0.05, 'square', 0.05, 900); },
     shoot(){ tone(rnd(210,260),0.055,'square',0.035,90); },
     hit(){ tone(rnd(520,700),0.045,'triangle',0.035,260); },
     kill(){ tone(130,0.2,'sawtooth',0.06,45); },
@@ -630,6 +659,7 @@ function fireShot(sh, w, angle, owner){
     });
   }
   sh.muzzle = 0.07; sh.recoil = Math.min(6, (w.kick||2));
+  if(owner !== 'player' && S.player) SFX.shot(dist(sh.x, sh.y, S.player.x, S.player.y));
   spawnParticles(sh.x+Math.cos(angle)*(sh.r+8), sh.y+Math.sin(angle)*(sh.r+8), 3, col, 160, 0.18, 3);
   SFX.shoot();
 }
@@ -951,6 +981,10 @@ function updatePlayer(dt){
   p.x += mx * spd * dt;
   p.y += my * spd * dt;
   collide(p);
+  if(m > 0.15){
+    p.stepT = (p.stepT || 0) + dt * (spd / 150);
+    if(p.stepT > 0.42){ p.stepT = 0; SFX.foot(); }
+  } else { p.stepT = 0.2; }
 
   // aim: nearest enemy in range, or mouse, or move dir
   const w = playerWeapon();
@@ -1129,6 +1163,7 @@ function updateZone(dt){
   const p = S.player;
   if(p && p.alive && dist(p.x,p.y,z.cx,z.cy) > z.r){
     p.hp -= (7 + z.phase*3.2) * dt;
+    p.lastHit = 0;
     if(p.hp <= 0){ p.hp = 0; p.alive = false; endBR(false); }
   }
   if(S.p2 && S.p2.alive && dist(S.p2.x,S.p2.y,z.cx,z.cy) > z.r){
@@ -1983,14 +2018,20 @@ function build3DWorld(){
     R3.scene.add(m);
     return m;
   };
+  const legGeo = new THREE.BoxGeometry(0.15, 0.60, 0.17); legGeo.translate(0, -0.30, 0);
+  const armGeo = new THREE.BoxGeometry(0.12, 0.46, 0.12); armGeo.translate(0, -0.23, 0);
   R3.bodies = mk(new THREE.BoxGeometry(0.50, 0.55, 0.30));
-  R3.hips   = mk(new THREE.BoxGeometry(0.40, 0.30, 0.26));
-  R3.legL   = mk(new THREE.BoxGeometry(0.15, 0.62, 0.17));
-  R3.legR   = mk(new THREE.BoxGeometry(0.15, 0.62, 0.17));
-  R3.heads  = mk(new THREE.SphereGeometry(0.19, 8, 6));
-  R3.helmet = mk(new THREE.SphereGeometry(0.235, 8, 5, 0, TAU, 0, Math.PI*0.55));
+  R3.vest   = mk(new THREE.BoxGeometry(0.45, 0.42, 0.35));
+  R3.pack   = mk(new THREE.BoxGeometry(0.34, 0.40, 0.16));
+  R3.hips   = mk(new THREE.BoxGeometry(0.40, 0.26, 0.26));
+  R3.legL   = mk(legGeo);
+  R3.legR   = mk(legGeo.clone());
+  R3.heads  = mk(new THREE.SphereGeometry(0.165, 8, 6));
+  R3.helmet = mk(new THREE.SphereGeometry(0.205, 8, 5, 0, TAU, 0, Math.PI*0.6));
+  R3.visor  = mk(new THREE.BoxGeometry(0.26, 0.075, 0.06));
   R3.guns   = mk(new THREE.BoxGeometry(0.07, 0.08, 0.80));
-  R3.arms   = mk(new THREE.BoxGeometry(0.42, 0.10, 0.12));
+  R3.armL   = mk(armGeo);
+  R3.armR   = mk(armGeo.clone());
 
   R3.bullets = new THREE.InstancedMesh(new THREE.SphereGeometry(0.11, 5, 4),
     new THREE.MeshBasicMaterial({ color: 0xffe066 }), R3.MAXBUL);
@@ -2061,6 +2102,9 @@ function render3D(){
   if(!R3.ok || !R3.scene) return;
   const p = S.player;
   if(!p){ R3.renderer.render(R3.scene, R3.camera); return; }
+  const nowT = performance.now();
+  const dtF = Math.min(0.1, (nowT - (R3._prevT || nowT)) / 1000) || 0.016;
+  R3._prevT = nowT;
   const eye = 1.62;
   const cp = Math.cos(R3.pitch), sp = Math.sin(R3.pitch);
   const dx = Math.cos(p.angle)*cp, dz = Math.sin(p.angle)*cp;
@@ -2073,7 +2117,13 @@ function render3D(){
     R3.camera.position.set(p.x, eye, p.y);
     R3.camera.lookAt(p.x + dx, eye + sp, p.y + dz);
   }
-  if(R3.weaponMesh) R3.weaponMesh.visible = !tps;
+  if(R3.weaponMesh){
+    R3.weaponMesh.visible = !tps;
+    const mv = (S.input && (Math.abs(S.input.mx) + Math.abs(S.input.my)) > 0.1) ? 1 : 0;
+    R3._bob = (R3._bob || 0) + dtF * (mv ? 7 : 1.5);
+    const kick = p.muzzle > 0 ? 0.055 : 0;
+    R3.weaponMesh.position.set(0.26 + Math.sin(R3._bob)*0.008*mv, -0.26 + Math.sin(R3._bob*2)*0.010*mv, -0.92 + kick);
+  }
 
   // entities: bots + peer
   let i = 0;
@@ -2081,7 +2131,7 @@ function render3D(){
   if(S.view === 'tps' && p.alive) list.push({ e:p, kind:'me' });
   for(const b of S.bots) if(b.alive) list.push({ e:b, kind:'bot' });
   if(S.p2 && S.p2.alive) list.push({ e:S.p2, kind:'peer' });
-  const parts = [R3.bodies, R3.hips, R3.legL, R3.legR, R3.heads, R3.helmet, R3.guns, R3.arms];
+  const parts = [R3.bodies, R3.vest, R3.pack, R3.hips, R3.legL, R3.legR, R3.heads, R3.helmet, R3.visor, R3.guns, R3.armL, R3.armR];
   for(const item of list){
     if(i >= R3.MAXENT) break;
     const b = item.e;
@@ -2092,14 +2142,25 @@ function render3D(){
     const bodyCol = hurt ? '#ffffff' : col;
     const ca = Math.cos(b.angle), sa = Math.sin(b.angle);
     const rx = -sa, rz = ca;
-    setInst(R3.bodies, i, b.x, 1.16, b.y, b.angle, 1, 1, 1);      setColor(R3.bodies, i, bodyCol);
-    setInst(R3.hips, i, b.x, 0.84, b.y, b.angle, 1, 1, 1);        setColor(R3.hips, i, shade(col,-0.25));
-    setInst(R3.legL, i, b.x + rx*0.12, 0.42, b.y + rz*0.12, b.angle, 1, 1, 1); setColor(R3.legL, i, shade(col,-0.45));
-    setInst(R3.legR, i, b.x - rx*0.12, 0.42, b.y - rz*0.12, b.angle, 1, 1, 1); setColor(R3.legR, i, shade(col,-0.45));
-    setInst(R3.heads, i, b.x, 1.58, b.y, b.angle, 1, 1, 1);       setColor(R3.heads, i, hurt ? '#ffffff' : '#c99a76');
-    setInst(R3.helmet, i, b.x, 1.58, b.y, b.angle, 1, 1, 1);      setColor(R3.helmet, i, shade(col,-0.35));
-    setInst(R3.guns, i, b.x + ca*0.42, 1.22, b.y + sa*0.42, b.angle, 1, 1, 1); setColor(R3.guns, i, '#2b3138');
-    setInst(R3.arms, i, b.x + ca*0.18, 1.24, b.y + sa*0.18, b.angle, 1, 1, 1); setColor(R3.arms, i, shade(col,-0.3));
+    const spd = (b._lx === undefined) ? 0 : Math.hypot(b.x - b._lx, b.y - b._ly) / dtF;
+    b._lx = b.x; b._ly = b.y;
+    const moving = spd > 12;
+    b._walk = (b._walk || 0) + (moving ? Math.min(1.9, spd / 110) * dtF * 9 : 0);
+    const sw = moving ? Math.sin(b._walk) * 0.6 : 0;
+    const bob = moving ? Math.abs(Math.sin(b._walk)) * 0.035 : 0;
+    const hipY = 0.74 + bob, shoY = 1.42 + bob, torY = 1.16 + bob;
+    setInst(R3.bodies, i, b.x, torY, b.y, b.angle, 1, 1, 1);   setColor(R3.bodies, i, bodyCol);
+    setInst(R3.vest, i, b.x, torY + 0.04, b.y, b.angle, 1, 1, 1); setColor(R3.vest, i, shade(col, -0.42));
+    setInst(R3.pack, i, b.x - ca*0.24, torY + 0.02, b.y - sa*0.24, b.angle, 1, 1, 1); setColor(R3.pack, i, shade(col, -0.55));
+    setInst(R3.hips, i, b.x, 0.80 + bob, b.y, b.angle, 1, 1, 1); setColor(R3.hips, i, shade(col, -0.3));
+    setInst(R3.legL, i, b.x + rx*0.11, hipY, b.y + rz*0.11, b.angle, 1, 1, 1, sw);  setColor(R3.legL, i, shade(col, -0.5));
+    setInst(R3.legR, i, b.x - rx*0.11, hipY, b.y - rz*0.11, b.angle, 1, 1, 1, -sw); setColor(R3.legR, i, shade(col, -0.5));
+    setInst(R3.heads, i, b.x, 1.58 + bob, b.y, b.angle, 1, 1, 1); setColor(R3.heads, i, hurt ? '#ffffff' : '#c99a76');
+    setInst(R3.helmet, i, b.x, 1.60 + bob, b.y, b.angle, 1, 1, 1); setColor(R3.helmet, i, shade(col, -0.28));
+    setInst(R3.visor, i, b.x + ca*0.12, 1.57 + bob, b.y + sa*0.12, b.angle, 1, 1, 1); setColor(R3.visor, i, '#1b2430');
+    setInst(R3.guns, i, b.x + ca*0.40, 1.22 + bob, b.y + sa*0.40, b.angle, 1, 1, 1); setColor(R3.guns, i, '#2b3138');
+    setInst(R3.armL, i, b.x + rx*0.27 + ca*0.05, shoY, b.y + rz*0.27 + sa*0.05, b.angle, 1, 1, 1, -1.25 + sw*0.25); setColor(R3.armL, i, shade(col, -0.34));
+    setInst(R3.armR, i, b.x - rx*0.27 + ca*0.05, shoY, b.y - rz*0.27 + sa*0.05, b.angle, 1, 1, 1, -1.25 - sw*0.25); setColor(R3.armR, i, shade(col, -0.34));
     i++;
   }
   for(let k=i;k<R3.MAXENT;k++){
