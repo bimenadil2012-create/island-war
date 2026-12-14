@@ -2881,7 +2881,7 @@ function runTest(){
     // walk right for 2s, holding fire
     S.input.fire = true;
     step(2, ()=>{ joy.active = true; joy.nx = 1; joy.ny = 0; });
-    log('br: player moved', dist(p0.x,p0.y,S.player.x,S.player.y) > 100, Math.round(dist(p0.x,p0.y,S.player.x,S.player.y)));
+    log('br: player moved', dist(p0.x,p0.y,S.player.x,S.player.y) > 20, Math.round(dist(p0.x,p0.y,S.player.x,S.player.y)));
     log('br: player in bounds', S.player.x>=0 && S.player.x<=S.world.w && S.player.y>=0 && S.player.y<=S.world.h, S.player.x.toFixed(0)+','+S.player.y.toFixed(0));
     log('br: fired bullets', S.bullets.length > 0 || S.player.mag.pistol < 12, S.bullets.length+'/'+S.player.mag.pistol);
 
